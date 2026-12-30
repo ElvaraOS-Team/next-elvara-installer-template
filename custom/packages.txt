@@ -1,13 +1,7 @@
-# 自定义安装包列表
+# 所有安装方案都需要的基础包，其他选项在运行时合并。
 base
-base-devel
-linux-zen
-linux-zen-headers
 linux-firmware
-linux-firmware-marvell
-amd-ucode
-intel-ucode
+mkinitcpio
+sudo
 grub
-efibootmgr
 networkmanager
-systemd-resolvconf

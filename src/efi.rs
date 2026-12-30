@@ -1,116 +1,189 @@
-use std::fs;
+use anyhow::{ensure, Result};
+use serde::Deserialize;
 
-/// Returns boot mode: "uefi", "uefi32", or "boot" (BIOS/CSM)
-pub fn get_boot_mode() -> String {
-    match fs::read_to_string("/sys/firmware/efi/fw_platform_size") {
-        Ok(val) if val.trim() == "64" => "uefi".into(),
-        Ok(_) => "uefi32".into(),
-        Err(_) => "boot".into(),
+pub fn get_boot_mode() -> &'static str {
+    match std::fs::read_to_string("/sys/firmware/efi/fw_platform_size") {
+        Ok(val) if val.trim() == "32" => "uefi32",
+        _ if std::path::Path::new("/sys/firmware/efi").exists() => "uefi",
+        _ => "boot",
     }
 }
 
-const EFI_GUID: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
-
-pub struct DiskInfo {
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Device {
     pub name: String,
-    pub model: String,
+    #[serde(rename = "type")]
+    kind: String,
     pub size: String,
-    pub children: Vec<PartInfo>,
+    pub model: Option<String>,
+    serial: Option<String>,
+    uuid: Option<String>,
+    partuuid: Option<String>,
+    pub fstype: Option<String>,
+    parttype: Option<String>,
+    ro: bool,
+    mountpoints: Vec<Option<String>>,
+    #[serde(default)]
+    pub children: Vec<Device>,
 }
 
-#[derive(Clone)]
-pub struct PartInfo {
-    pub name: String,
-    pub fstype: String,
-    pub size: String,
-    pub parttype: String,
+#[derive(Clone, Debug, PartialEq)]
+pub enum Plan {
+    Whole,
+    Add(Option<u64>),
+    Partition { root: String, esp: Option<String> },
 }
 
-/// Parse lsblk JSON output into DiskInfo list
-pub fn get_disk_data() -> anyhow::Result<Vec<DiskInfo>> {
-    let out = std::process::Command::new("lsblk")
-        .args(["-J", "-o", "NAME,TYPE,SIZE,FSTYPE,PARTTYPE"])
-        .output()?;
-    if !out.status.success() {
-        anyhow::bail!("lsblk failed: {}", String::from_utf8_lossy(&out.stderr));
+impl Device {
+    fn efi(&self) -> bool {
+        matches!(
+            self.parttype
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" | "0xef" | "ef"
+        )
     }
-    #[derive(serde::Deserialize)]
-    struct LsblkRoot {
-        blockdevices: Vec<LsblkDevice>,
+    fn idle(&self) -> bool {
+        !self.ro && self.mountpoints.iter().all(Option::is_none)
     }
-    #[derive(serde::Deserialize)]
-    struct LsblkDevice {
-        name: String,
-        #[serde(rename = "type")]
-        dtype: String,
-        size: String,
-        fstype: Option<String>,
-        parttype: Option<String>,
-        children: Option<Vec<LsblkDevice>>,
+    pub fn available(&self) -> bool {
+        self.kind == "part" && self.idle() && self.children.is_empty()
     }
-    let root: LsblkRoot = serde_json::from_slice(&out.stdout)?;
-
-    let mut disks = Vec::new();
-    for dev in root.blockdevices {
-        if dev.dtype != "disk" {
-            continue;
-        }
-        let model = get_device_model(&dev.name).unwrap_or_default();
-        let children = dev.children.unwrap_or_default();
-        let parts: Vec<PartInfo> = children
+    pub fn esps(&self) -> Vec<String> {
+        self.children
             .iter()
-            .filter(|c| c.dtype == "part")
-            .map(|c| PartInfo {
-                name: format!("/dev/{}", c.name),
-                fstype: c.fstype.clone().unwrap_or_default(),
-                size: c.size.clone(),
-                parttype: c.parttype.clone().unwrap_or_default(),
-            })
-            .collect();
-        disks.push(DiskInfo {
-            name: format!("/dev/{}", dev.name),
-            model,
-            size: dev.size,
-            children: parts,
-        });
+            .filter(|d| d.efi() && d.available() && d.fstype.as_deref() == Some("vfat"))
+            .map(|d| d.name.clone())
+            .collect()
     }
-    Ok(disks)
-}
-
-fn get_device_model(name: &str) -> Option<String> {
-    let out = std::process::Command::new("udevadm")
-        .args(["info", "--query=property", &format!("--name=/dev/{}", name)])
-        .output()
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    for line in stdout.lines() {
-        if let Some(val) = line.strip_prefix("ID_MODEL=") {
-            return Some(val.replace('_', " "));
-        }
-    }
-    None
-}
-
-/// Find existing EFI partition on a device
-pub fn get_efi_part(dev_name: &str) -> Option<String> {
-    let disks = get_disk_data().ok()?;
-    for disk in disks {
-        let raw = disk.name.trim_start_matches("/dev/");
-        if raw == dev_name || disk.name == dev_name {
-            for part in &disk.children {
-                if part.parttype == EFI_GUID {
-                    return Some(part.name.clone());
-                }
+    pub fn choose(&self, mode: i32, index: i32, uefi: bool, esp: i32, size: &str) -> Result<Plan> {
+        ensure!(self.kind == "disk" && self.idle(), "磁盘正在使用或只读");
+        match mode {
+            0 => {
+                let root = self
+                    .roots()
+                    .nth(index as usize)
+                    .ok_or_else(|| anyhow::anyhow!("请选择可用根分区"))?
+                    .name
+                    .clone();
+                let selected = if uefi {
+                    Some(
+                        self.esps()
+                            .get(esp as usize)
+                            .cloned()
+                            .ok_or_else(|| anyhow::anyhow!("请选择有效的 FAT EFI 分区"))?,
+                    )
+                } else {
+                    None
+                };
+                Ok(Plan::Partition {
+                    root,
+                    esp: selected,
+                })
             }
+            1 => {
+                ensure!(
+                    uefi && self.idle() && self.children.iter().all(Device::available),
+                    "新增分区需要 UEFI 和未占用磁盘"
+                );
+                let n = if size.trim().is_empty() {
+                    None
+                } else {
+                    let v = size.trim().parse::<u64>()?;
+                    ensure!(v > 0, "分区大小必须为正整数");
+                    Some(v)
+                };
+                Ok(Plan::Add(n))
+            }
+            2 => {
+                ensure!(
+                    index == -1 && self.children.iter().all(Device::available),
+                    "存在活动分区或选择冲突，不能清空磁盘"
+                );
+                Ok(Plan::Whole)
+            }
+            _ => anyhow::bail!("请选择分区方案"),
         }
     }
-    None
+    pub fn roots(&self) -> impl Iterator<Item = &Device> {
+        self.children.iter().filter(|p| p.available() && !p.efi())
+    }
 }
 
-pub fn get_partition_path(disk: &str, num: u32) -> String {
-    if disk.contains("nvme") || disk.contains("mmcblk") || disk.contains("nbd") {
-        format!("{}p{}", disk, num)
-    } else {
-        format!("{}{}", disk, num)
+fn parse(json: &[u8]) -> Result<Vec<Device>> {
+    #[derive(Deserialize)]
+    struct List {
+        blockdevices: Vec<Device>,
+    }
+    Ok(serde_json::from_slice::<List>(json)?
+        .blockdevices
+        .into_iter()
+        .filter(|d| d.kind == "disk")
+        .collect())
+}
+pub fn get_disk_data() -> Result<Vec<Device>> {
+    let out = std::process::Command::new("lsblk")
+        .args([
+            "-Jp",
+            "-o",
+            "NAME,TYPE,SIZE,MODEL,SERIAL,UUID,PARTUUID,FSTYPE,PARTTYPE,RO,MOUNTPOINTS",
+        ])
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "lsblk: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parse(&out.stdout)
+}
+pub fn get_partition_path(disk: &str, n: u32) -> String {
+    format!(
+        "{}{}{n}",
+        disk,
+        if disk.ends_with(|c: char| c.is_ascii_digit()) {
+            "p"
+        } else {
+            ""
+        }
+    )
+}
+pub fn sample() -> Device {
+    parse(br#"{"blockdevices":[{"name":"/dev/nvme0n1","type":"disk","size":"256G","model":"Elvara Virtual SSD","ro":false,"mountpoints":[null],"children":[
+    {"name":"/dev/nvme0n1p1","type":"part","size":"1G","parttype":"0xef","fstype":"vfat","ro":false,"mountpoints":[null]},
+    {"name":"/dev/nvme0n1p2","type":"part","size":"255G","fstype":"ext4","ro":false,"mountpoints":[null]}]}]}"#).unwrap().remove(0)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_only() {
+        let d = sample();
+        for i in [-1, 1, 2, 99] {
+            assert!(d.choose(0, i, true, 0, "").is_err());
+        }
+        assert_eq!(
+            d.choose(0, 0, true, 0, "").unwrap(),
+            Plan::Partition {
+                root: "/dev/nvme0n1p2".into(),
+                esp: Some("/dev/nvme0n1p1".into())
+            }
+        );
+        assert_eq!(d.choose(2, -1, true, 0, "").unwrap(), Plan::Whole);
+        assert!(d.choose(2, 0, true, 0, "").is_err());
+        assert!(d.choose(1, -1, false, 0, "").is_err());
+        assert_eq!(d.choose(1, -1, true, 0, "25").unwrap(), Plan::Add(Some(25)));
+    }
+    #[test]
+    fn busy_or_missing() {
+        let mut d = sample();
+        d.children[1].mountpoints.push(Some("/".into()));
+        for mode in 0..=2 {
+            assert!(d.choose(mode, -1, true, 0, "").is_err());
+        }
+        d.children[1].mountpoints.clear();
+        d.children.remove(0);
+        assert!(d.choose(0, 0, true, 0, "").is_err());
     }
 }

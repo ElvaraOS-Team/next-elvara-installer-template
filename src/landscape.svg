@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 260">
+<defs>
+<linearGradient id="base" x2="1" y2=".4"><stop stop-color="#0a2854"/><stop offset=".58" stop-color="#15478e"/><stop offset="1" stop-color="#709eef"/></linearGradient>
+<linearGradient id="silk" x2=".35" y2="1"><stop stop-color="#b4f8ff"/><stop offset=".14" stop-color="#54cbff"/><stop offset=".52" stop-color="#1778f1"/><stop offset="1" stop-color="#12247d"/></linearGradient>
+<linearGradient id="fold" x2="1" y2=".75"><stop stop-color="#0a246c"/><stop offset=".52" stop-color="#344be9"/><stop offset=".84" stop-color="#969afa"/><stop offset="1" stop-color="#cff6ff"/></linearGradient>
+<linearGradient id="wave" x2=".85" y2=".55"><stop stop-color="#092259"/><stop offset=".64" stop-color="#1257d6"/><stop offset=".9" stop-color="#239ffb"/><stop offset="1" stop-color="#76eeff"/></linearGradient>
+</defs>
+<rect width="700" height="260" fill="url(#base)"/>
+<path fill="url(#silk)" d="M208 260C522 212 293 -62 594 33S806 -5 807 0V260Z"/>
+<path fill="url(#fold)" d="M325 260C553 239 291 -86 675 69L708 242Z"/>
+<path fill="url(#silk)" d="M290 260C557 222 418 66 580 58S670 8 722 -18V260Z"/>
+<path fill="url(#wave)" d="M313 260C438 237 413 130 563 121S671 36 717 4V260Z"/>
+<path fill="url(#fold)" d="M382 260C448 219 518 141 604 145S668 99 700 82V260Z"/>
+<path fill="url(#silk)" d="M390 260C517 224 465 165 619 176S720 114 720 97V260Z"/>
+<path fill="url(#wave)" d="M490 260C560 193 668 239 700 158V260Z"/>
+</svg>
