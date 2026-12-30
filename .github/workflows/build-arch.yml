@@ -26,8 +26,15 @@ jobs:
             archlinux:base bash -seu <<'ARCH'
           set -o pipefail
           pacman -Syu --noconfirm --needed base-devel git rust clang cmake python \
-            fontconfig freetype2 libxkbcommon libxkbcommon-x11 libxcb libx11 \
+            fontconfig freetype2 libxkbcommon libxkbcommon-x11 libxcb libx11 libxcursor libxi \
             wayland mesa libglvnd systemd-libs dbus libinput xorg-server-xvfb xdotool imagemagick noto-fonts-cjk
+          # winit loads these at runtime, so linking alone cannot detect missing libraries.
+          python - <<'PY'
+          import ctypes
+          for lib in ("libX11.so.6", "libXcursor.so.1", "libX11-xcb.so.1", "libXi.so.6"):
+              ctypes.CDLL(lib)
+              print("Loaded", lib)
+          PY
           cargo test --locked
           cargo build --release --locked
           mkdir -p dist
@@ -38,7 +45,9 @@ jobs:
           grep -q 'linux-lts-headers' preview.log
           grep -q 'firefox' preview.log
           grep -q '100%' preview.log
-          # Check the standalone binary outside the source tree.
+          tar -czf ../arch-installer.tar.gz ElvaraInstaller
+          (cd .. && sha256sum arch-installer.tar.gz > SHA256SUMS)
+          echo "::group::Linux GUI preview"
           (
             export DISPLAY=:99 SLINT_BACKEND=winit-software
             Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp &
@@ -52,17 +61,29 @@ jobs:
             ./ElvaraInstaller --preview --gui &
             gui=$!
             trap 'kill "$gui" "$server" 2>/dev/null || true' EXIT
-            window=$(timeout 30s xdotool search --sync --onlyvisible --limit 1 --name '^Elvara Installer$')
+            window=""
+            for i in {1..120}; do
+              if ! kill -0 "$gui" 2>/dev/null; then
+                echo "::error::Installer exited before opening the preview window"
+                wait "$gui"
+                exit 1
+              fi
+              if window=$(xdotool search --onlyvisible --limit 1 --name '^Elvara Installer$'); then break; fi
+              sleep 0.25
+            done
+            if [[ -z "$window" ]]; then
+              echo "::error::No visible installer window after 30 seconds"
+              exit 1
+            fi
             sleep 2
             kill -0 "$gui"
             magick import -window "$window" ../linux-preview.png
           )
-          tar -czf ../arch-installer.tar.gz ElvaraInstaller
-          cd ..
-          sha256sum arch-installer.tar.gz > SHA256SUMS
+          echo "::endgroup::"
           ARCH
 
       - name: Upload installer and checksum
+        if: ${{ !cancelled() && hashFiles('SHA256SUMS') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: Arch-Installer-x86_64-${{ github.sha }}
