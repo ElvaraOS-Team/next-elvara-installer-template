@@ -293,7 +293,7 @@ export component MainWindow inherits Window {
                                 LineEdit {text <=> root.wifi-pass;input-type:InputType.password;placeholder-text:"Wi-Fi 密码，开放网络可留空";}
                                 Button {text:"连接 Wi-Fi";enabled:!root.busy && root.wifi>=0;clicked=>{root.connect();}}
                             }
-                            Switch {text:"使用中国大陆镜像源";checked <=> root.use-mirrors;}
+                            Switch {text:"测速时加入中国大陆镜像";checked <=> root.use-mirrors;}
                             Rectangle {}
                         }
                         if root.page == 2: VerticalLayout {
@@ -396,7 +396,7 @@ export component MainWindow inherits Window {
                                 RowInfo {caption:"启动 / 文件系统";value:root.boot + "  /  " + root.fs-list[root.fs-index];}
                                 RowInfo {caption:"登录账户";value:root.username+"@"+root.hostname;}
                                 RowInfo {caption:"时区 / 键盘";value:root.timezone-list[root.timezone-index]+"  /  "+root.kb-layout-values[root.kb-layout-index];}
-                                RowInfo {caption:"语言 / 软件源";value:root.locales[root.locale] + (root.use-mirrors ? " · 国内源" : " · Live 源");}
+                                RowInfo {caption:"语言 / 软件源";value:root.locales[root.locale] + (root.use-mirrors ? " · 国内及 Live 源测速" : " · Live 源测速");}
                                 RowInfo {caption:"服务";value:root.services;}
                             }}
                             Label {text:(root.wipe ? "将清空整盘 " : root.layout-mode == 1 ? "将在空闲空间创建分区 " : "将格式化分区 ")+root.destination; color:Theme.danger;font-weight:700;wrap:word-wrap;}
